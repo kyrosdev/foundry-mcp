@@ -172,7 +172,7 @@ class Workflows:
                 steps = [{"assert_code":assertion}]
             else:
                 steps = args["steps"]
-            allowed = {"start_stop_play","execute_luau","character_navigation","user_keyboard_input",
+            allowed = {"start_stop_play","execute_luau","game_luau","character_navigation","user_keyboard_input",
                        "user_mouse_input","screen_capture","get_console_output","get_studio_state"}
             if not isinstance(steps,list) or not 1 <= len(steps) <= 30:
                 raise ValueError("Expected 1..30 scenario steps")

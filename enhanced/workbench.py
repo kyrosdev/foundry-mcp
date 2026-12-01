@@ -29,6 +29,7 @@ from studio_testing import StudioTesting, schema as studio_testing_schema
 from studio_publish import StudioPublish, schema as studio_publish_schema
 from workflows import Workflows, schema as workflow_schema
 from game_tools import GameTools, schema as game_tools_schema
+from test_tools import TestTools, schema as test_tools_schema
 
 ROOT = Path(__file__).resolve().parent
 
@@ -215,12 +216,12 @@ def definitions():
         tool('code_format', 'Format Luau source with StyLua, returning text without editing Studio.', {'source':STR}, ('source',), True),
         tool('playtest', 'Run an ordered native playtest scenario, collect screenshots/logs and boolean assertions. Stops sessions it starts even on failure. Does not publish.',
              {'studio_id':STR, 'steps':{'type':'array','minItems':1,'maxItems':30,'items':{
-                 'type':'object','properties':{'tool':{'enum':['start_stop_play','execute_luau','character_navigation','user_keyboard_input','user_mouse_input','screen_capture','get_console_output','get_studio_state']},
+                 'type':'object','properties':{'tool':{'enum':['start_stop_play','execute_luau','game_luau','character_navigation','user_keyboard_input','user_mouse_input','screen_capture','get_console_output','get_studio_state']},
                  'arguments':{'type':'object'}, 'assert_code':STR, 'wait_seconds':{'type':'number','minimum':0,'maximum':10},
                  'profile_seconds':{'type':'number','minimum':0.25,'maximum':10},
                  'remote_probe':{'type':'object'}},'additionalProperties':False}},
               'cleanup':{'type':'boolean','default':True}}, ('studio_id','steps')),
-    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool)
+    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool) + test_tools_schema(tool)
 
 class Workbench:
     def __init__(self, rpc, directory, workspace, label='MCP client'):
@@ -246,6 +247,7 @@ class Workbench:
         self.studio_publish = StudioPublish(self)
         self.workflows = Workflows(self)
         self.game = GameTools(self)
+        self.test_tools = TestTools(self)
         self.auto_bind_projects=False
 
     @property
@@ -569,6 +571,7 @@ class Workbench:
         if name == 'device_test': return self.testing.devices(args)
         if name == 'publish_open_place': return self.studio_publish.call(args)
         if name in ('game_luau', 'capture_sheet', 'place_index'): return self.game.call(name, args)
+        if name in ('game_trace', 'animation_read', 'pretest'): return self.test_tools.call(name, args)
         if name in ('scenario', 'analytics', 'game_pass', 'cloud_catalog', 'datastore',
                     'cloud_luau', 'place_publish', 'roblox_lookup', 'asset_upload'):
             return self.workflows.call(name, args)
@@ -628,7 +631,7 @@ class Workbench:
         self.team.authorize_studio_action(args['studio_id'])
         steps=args['steps']
         if not isinstance(steps,list) or not 1<=len(steps)<=30: raise ValueError('Scenario requires 1..30 steps')
-        allowed={'start_stop_play','execute_luau','character_navigation','user_keyboard_input','user_mouse_input','screen_capture','get_console_output','get_studio_state'}
+        allowed={'start_stop_play','execute_luau','game_luau','character_navigation','user_keyboard_input','user_mouse_input','screen_capture','get_console_output','get_studio_state'}
         reports=[]; images=[]; owned=False; passed=True
         with (nullcontext() if studio_locked else self.store.lease('studio:'+args['studio_id'],self.owner)):
             try:
@@ -644,7 +647,8 @@ class Workbench:
                         if state.get('isError') or 'Current Studio Mode: Edit' not in text:
                             raise ValueError('Scenario may only start from confirmed Edit mode; existing play session preserved')
                     if 'assert_code' in step:
-                        name='execute_luau'
+                        # tool "game_luau" runs the assertion inside the game (shared modules).
+                        name='game_luau' if name=='game_luau' else 'execute_luau'
                         assertion=step['assert_code']
                         if not isinstance(assertion,str) or len(assertion)>100000: raise ValueError('Invalid assertion')
                         seconds = step.get('wait_seconds',0)
@@ -703,7 +707,13 @@ local count = #samples
 return {{frames=count,p50_ms=samples[math.ceil(count*0.50)],
         p95_ms=samples[math.ceil(count*0.95)],memory_mb=stats:GetTotalMemoryUsageMb()}}
 '''
-                    result=self.rpc('tools/call',{'name':name,'arguments':arguments})
+                    if name=='game_luau':
+                        value=self.game.game_luau({'studio_id':args['studio_id'],
+                            'datamodel_type':arguments.get('datamodel_type','Server'),'code':arguments.get('code',''),
+                            'timeout':arguments.get('timeout',min(30,int(step.get('wait_seconds',0))+10))},studio_locked=True)
+                        result={'isError':not value.get('ok'),'content':[{'type':'text','text':json.dumps(value)}]}
+                    else:
+                        result=self.rpc('tools/call',{'name':name,'arguments':arguments})
                     if name == "execute_luau" and result.get("isError"):
                         # A loadCode transport rejection occurs before Luau execution.
                         for _ in range(2):

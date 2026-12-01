@@ -141,11 +141,18 @@ def number(value, low, high, name):
     return float(value)
 
 
-def snippet_lines(error, lines):
-    """Rewrite `...FoundryGameLuau_<token>:N` to the caller's own line numbers."""
+def snippet_lines(error, regions):
+    """Rewrite `...FoundryGameLuau_<token>:N` to the caller's own line numbers.
+    `regions` is a line count, or (first snippet line, line count, label) tuples."""
+    if isinstance(regions, int):
+        regions = [(1, regions, "snippet")]
+
     def replace(match):
         line = int(match.group(1)) - 1
-        return f"snippet:{line}" if 1 <= line <= lines else "foundry wrapper"
+        for first, count, label in regions:
+            if first <= line < first + count:
+                return f"{label}:{line - first + 1}"
+        return "foundry wrapper"
     return re.sub(r"[\w.]*FoundryGameLuau_[0-9a-f]+:(\d+)", replace, error)
 
 
@@ -237,10 +244,16 @@ class GameTools:
         code = 'local payload=game:GetService("HttpService"):JSONDecode(' + json.dumps(raw) + ')\n'
         code += (ROOT / script).read_text(encoding="utf-8")
         rpc = self.wb.read_rpc if readonly else self.wb.rpc
-        result = rpc("tools/call", {"name": "execute_luau", "arguments": {
-            "studio_id": studio, "datamodel_type": model, "code": code,
-        }}, **({"timeout": timeout} if timeout is not None else {}))
-        text = "\n".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
+        request = {"name": "execute_luau", "arguments": {"studio_id": studio, "datamodel_type": model, "code": code}}
+        options = {"timeout": timeout} if timeout is not None else {}
+        for attempt in range(3):
+            result = rpc("tools/call", request, **options)
+            text = "\n".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
+            # Studio briefly drops a DataModel target (window in background, Play
+            # transition). Only reads are retried: a write may already have run.
+            if not (readonly and result.get("isError") and "Target is not reachable" in text) or attempt == 2:
+                break
+            time.sleep(1)
         if result.get("isError"):
             if "not available in Edit mode" in text:
                 raise ValueError("The game is not running. Start Play first (start_stop_play).")
@@ -249,7 +262,7 @@ class GameTools:
 
     # ----- game_luau -----
 
-    def game_luau(self, args, studio_locked=False):
+    def game_luau(self, args, studio_locked=False, regions=None):
         studio = args["studio_id"]
         model = args.get("datamodel_type", "Server")
         if model not in ("Server", "Client"):
@@ -270,7 +283,7 @@ class GameTools:
                 raise ValueError("Unexpected Studio reply: " + text[:500])
             value["datamodel_type"] = model
             if isinstance(value.get("error"), str):
-                value["error"] = snippet_lines(value["error"], code.count("\n") + 1)
+                value["error"] = snippet_lines(value["error"], regions or code.count("\n") + 1)
             value["blocked"] = not value.get("ok")
             return value
 
@@ -362,12 +375,29 @@ class GameTools:
         out_dir.mkdir(parents=True, exist_ok=True)
         sheet = out_dir / "sheet.png"
         select = "+".join(f"eq(n,{index})" for index in picked)
-        run = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", artifacts["video"],
-                              "-vf", f"select='{select}',scale={width}:-2,tile={min(columns, len(picked))}x{rows}",
-                              "-fps_mode", "passthrough", "-frames:v", "1", str(sheet)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        # Stamp each cell with its time from the trigger. FFmpeg builds without
+        # drawtext (no libfreetype) fall back to an unlabeled sheet.
+        # FFmpeg's t counts from the first frame; pts.json may not start at 0.
+        label_offset = offset - times[0]
+        font = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"
+        font_option = ("fontfile='" + str(font).replace("\\", "/").replace(":", "\\:") + "':") if font.is_file() else ""
+        label_filter = (f"drawtext={font_option}text='%{{eif\\:(t-({label_offset:.4f}))*1000\\:d}} ms':"
+                        "fontcolor=white:fontsize=h/14:box=1:boxcolor=black@0.6:boxborderw=6:x=8:y=8,")
+        tile = f"scale={width}:-2,tile={min(columns, len(picked))}x{rows}"
+        labeled, label_error = True, ""
+        for vf in (f"select='{select}',{label_filter}{tile}", f"select='{select}',{tile}"):
+            run = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", artifacts["video"], "-vf", vf,
+                                  "-fps_mode", "passthrough", "-frames:v", "1", str(sheet)],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 timeout=60)
+            if run.returncode == 0 and sheet.is_file():
+                break
+            labeled = False
+            label_error = ((run.stderr or "").strip().splitlines() or [""])[-1]
         if run.returncode != 0 or not sheet.is_file():
             raise ValueError("FFmpeg could not build the sheet: " + (run.stderr or "")[-1500:])
+        if not labeled:
+            warnings.append(f"Cells are not stamped with times (FFmpeg drawtext failed: {label_error[:200]}).")
         frames = [{"cell": cell + 1, "frame_index": index,
                    "seconds_from_trigger": round(times[index] - offset, 3)}
                   for cell, index in enumerate(picked)]
@@ -453,14 +483,17 @@ class GameTools:
         return file
 
     def summary(self, index):
-        return {"key": index["key"], "place_id": index["place_id"], "name": index["name"],
+        age = (time.time() - index.get("built_at", 0)) / 3600
+        stale = {"warning": f"This index is {age:.0f} h old. Rebuild (refresh: true) if the place changed."
+                 } if age > 24 else {}
+        return {**stale, "key": index["key"], "place_id": index["place_id"], "name": index["name"],
                 "instances": index["count"], "truncated": index["truncated"],
                 "services": index.get("services", []),
                 "collapsed_siblings": index.get("collapsed", 0),
                 "read_from": index.get("datamodel", "Edit") + (" (Play was running: includes runtime instances)"
                                                                  if index.get("datamodel") == "Server" else ""),
-                "built": time.strftime("%Y-%m-%d %H:%M", time.localtime(index["built_at"])),
-                "age_hours": round((time.time() - index["built_at"]) / 3600, 1)}
+                "built": time.strftime("%Y-%m-%d %H:%M", time.localtime(index.get("built_at", 0))),
+                "age_hours": round(age, 1)}
 
     def place_key(self, studio):
         listing = self.wb.read_rpc("tools/call", {"name": "list_roblox_studios", "arguments": {}})
