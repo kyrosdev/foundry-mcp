@@ -28,6 +28,7 @@ from sync_watch import SyncWatch, schema as sync_watch_schema
 from studio_testing import StudioTesting, schema as studio_testing_schema
 from studio_publish import StudioPublish, schema as studio_publish_schema
 from workflows import Workflows, schema as workflow_schema
+from game_tools import GameTools, schema as game_tools_schema
 
 ROOT = Path(__file__).resolve().parent
 
@@ -219,7 +220,7 @@ def definitions():
                  'profile_seconds':{'type':'number','minimum':0.25,'maximum':10},
                  'remote_probe':{'type':'object'}},'additionalProperties':False}},
               'cleanup':{'type':'boolean','default':True}}, ('studio_id','steps')),
-    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool)
+    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool)
 
 class Workbench:
     def __init__(self, rpc, directory, workspace, label='MCP client'):
@@ -244,6 +245,7 @@ class Workbench:
         self.testing = StudioTesting(self)
         self.studio_publish = StudioPublish(self)
         self.workflows = Workflows(self)
+        self.game = GameTools(self)
         self.auto_bind_projects=False
 
     @property
@@ -566,6 +568,7 @@ class Workbench:
         if name == 'multiplayer_test': return self.testing.multiplayer(args)
         if name == 'device_test': return self.testing.devices(args)
         if name == 'publish_open_place': return self.studio_publish.call(args)
+        if name in ('game_luau', 'capture_sheet', 'place_index'): return self.game.call(name, args)
         if name in ('scenario', 'analytics', 'game_pass', 'cloud_catalog', 'datastore',
                     'cloud_luau', 'place_publish', 'roblox_lookup', 'asset_upload'):
             return self.workflows.call(name, args)
