@@ -439,7 +439,8 @@ class GameTools:
         key = self.place_key(studio) + ("-play" if model == "Server" else "")
         index = {"key": key, "place_id": meta["place_id"], "name": meta["name"], "built_at": time.time(),
                  "studio_id": studio, "datamodel": model, "truncated": meta["truncated"],
-                 "services": meta.get("services", []), "count": len(rows), "rows": rows}
+                 "services": meta.get("services", []), "collapsed": meta.get("collapsed", 0),
+                 "count": len(rows), "rows": rows}
         file = self.index_file(key)
         file.parent.mkdir(parents=True, exist_ok=True)
         temp = file.with_name(f"{file.stem}.{uuid.uuid4().hex[:8]}.tmp")
@@ -455,6 +456,7 @@ class GameTools:
         return {"key": index["key"], "place_id": index["place_id"], "name": index["name"],
                 "instances": index["count"], "truncated": index["truncated"],
                 "services": index.get("services", []),
+                "collapsed_siblings": index.get("collapsed", 0),
                 "read_from": index.get("datamodel", "Edit") + (" (Play was running: includes runtime instances)"
                                                                  if index.get("datamodel") == "Server" else ""),
                 "built": time.strftime("%Y-%m-%d %H:%M", time.localtime(index["built_at"])),

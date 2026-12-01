@@ -118,7 +118,11 @@ end
 
 local rows = {}
 local visited = 0
+local collapsed = 0
 local limit = payload.max_instances
+-- Siblings sharing a name and class (bones, mesh parts, welds) are kept up to this
+-- many; the rest become one summary row so big models do not crowd out the place.
+local REPEAT = 10
 
 local function walk(instance, parentIndex)
 	if #rows >= limit then
@@ -130,20 +134,54 @@ local function walk(instance, parentIndex)
 	if visited % 3000 == 0 then
 		task.wait()
 	end
+	local seen = {}
+	local extra = {}
 	for _, child in instance:GetChildren() do
-		walk(child, index)
+		local key = child.Name .. "\0" .. child.ClassName
+		local count = (seen[key] or 0) + 1
+		seen[key] = count
+		if count <= REPEAT then
+			walk(child, index)
+		elseif count == REPEAT + 1 then
+			extra[key] = child
+		end
+	end
+	for key, child in extra do
+		local skipped = seen[key] - REPEAT
+		collapsed += skipped
+		if #rows < limit then
+			table.insert(rows, {
+				index,
+				child.Name,
+				child.ClassName,
+				"+" .. skipped .. " more siblings with this name and class (not indexed)",
+			})
+		end
 	end
 end
 
--- Every readable service, so services added later are included too.
-local services = {}
+-- Every readable service, smallest first, so one huge service cannot crowd out the rest.
+local candidates = {}
 for _, service in game:GetChildren() do
-	local ok, children = pcall(service.GetChildren, service)
-	if ok and #children > 0 and not SKIP[service.ClassName] then
-		local before = #rows
-		walk(service, 0)
-		table.insert(services, { name = service.Name, instances = #rows - before })
+	local ok, total = pcall(function()
+		return #service:GetDescendants()
+	end)
+	if ok and total > 0 and not SKIP[service.ClassName] then
+		table.insert(candidates, { service = service, total = total })
 	end
+end
+table.sort(candidates, function(a, b)
+	return a.total < b.total
+end)
+local services = {}
+for _, candidate in candidates do
+	local before = #rows
+	walk(candidate.service, 0)
+	table.insert(services, {
+		name = candidate.service.Name,
+		indexed = #rows - before,
+		descendants = candidate.total,
+	})
 end
 
 store[payload.token] = rows
@@ -153,5 +191,6 @@ return HttpService:JSONEncode({
 	place_id = game.PlaceId,
 	name = game.Name,
 	truncated = #rows >= limit,
+	collapsed = collapsed,
 	services = services,
 })
