@@ -29,7 +29,7 @@ Clients discover available tools through `tools/list`. Call `extra_help` with a 
 ## Installation on Windows x64
 
 1. Install the latest Roblox Studio and Python 3.10 or later. Run `python --version` in PowerShell to check.
-2. Download **Foundry-MCP-1.1.5-windows-x64.zip** from the [v1.1.5 release](../../releases/tag/v1.1.5). Extract the entire folder and keep the executable with the other files in `enhanced`.
+2. Download **Foundry-MCP-1.1.6-windows-x64.zip** from the [v1.1.6 release](../../releases/tag/v1.1.6). Extract the entire folder and keep the executable with the other files in `enhanced`.
 3. Open a place in Roblox Studio. In **Assistant → … → Manage MCP Servers**, turn on **Enable Studio as MCP server**. [Roblox setup guide](https://create.roblox.com/docs/studio/mcp)
 4. Choose an existing local folder for your project. Substitute your own paths for `C:\Tools\Foundry-MCP` and `C:\Projects\MyGame` in the examples below.
 5. Configure your client using one of the methods below and restart it.
