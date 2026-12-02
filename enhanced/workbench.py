@@ -143,6 +143,25 @@ class Store:
         with self.connect() as db:
             return db.execute('DELETE FROM locks WHERE token=? AND owner=?', (token, owner)).rowcount > 0
 
+    def clear(self, studio, owner, path=None, force=False):
+        # Remove the Studio-wide lease and the script locks of one Studio window without a token.
+        # Only this session's locks unless force, which also removes locks held by other sessions.
+        prefix = 'script:' + studio + ':'
+        removed = []
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for row in db.execute('SELECT resource,owner,token FROM locks').fetchall():
+                if not force and row['owner'] != owner: continue
+                match = row['resource'] == 'studio:' + studio
+                if not match and row['resource'].startswith(prefix):
+                    try: held = json.loads(row['resource'][len(prefix):])
+                    except ValueError: held = None
+                    match = path is None or (isinstance(held, list) and (path[:len(held)] == held or held[:len(path)] == path))
+                if match:
+                    db.execute('DELETE FROM locks WHERE token=?', (row['token'],))
+                    removed.append({'resource': row['resource'], 'owner': row['owner']})
+        return removed
+
     @contextmanager
     def lease(self, resource, owner):
         token = self.acquire(resource, owner)
@@ -195,9 +214,11 @@ def definitions():
              {'action':{'enum':['register','list','retire','status']},'name':STR,'agent_id':STR,
               'studio_id':STR,'status':{'type':'string','maxLength':120},'path':PATH},('action',),destructive=False),
         tool('sessions', 'List known sessions, their last activity and current leases.', readonly=True),
-        tool('lock', 'Acquire, renew or release a cooperative script lock. Automatic writes also acquire a Studio-wide lease.',
+        tool('lock', 'Acquire, renew or release a cooperative script lock. Automatic writes also acquire a Studio-wide lease, kept for its ttl after a timeout. '
+             'release with token frees that lock; release without token frees the Studio-wide lease and script locks this session holds in studio_id (only under path when given); force also frees locks held by other sessions.',
              {**SCRIPT, 'action': {'enum': ['acquire','renew','release']}, 'token': STR,
-              'ttl': {'type':'integer','minimum':5,'maximum':3600,'default':600}}, ('studio_id','path','action')),
+              'force': {'type':'boolean','default':False,'description':'With release and no token: also remove locks held by other sessions.'},
+              'ttl': {'type':'integer','minimum':5,'maximum':3600,'default':600}}, ('studio_id','action')),
         tool('history', 'List script revisions or activity. Revision source only returned for explicit revision_id.',
              {**SCRIPT, 'revision_id': STR, 'limit': {'type':'integer','minimum':1,'maximum':100}}, readonly=True),
         tool('script_get', 'Read live editor source and SHA256; use hash for optimistic writes.', SCRIPT, SCRIPT, True),
@@ -586,11 +607,16 @@ class Workbench:
                 return {'sessions':[dict(r) for r in db.execute('SELECT * FROM sessions ORDER BY seen DESC LIMIT 100')],
                         'locks':[dict(r) for r in db.execute('SELECT resource,owner,expires FROM locks WHERE expires>?',(time.time(),))]}
         if name=='lock':
+            action=args['action']
+            if action=='release' and not args.get('token'):
+                path=args.get('path')
+                if path is not None and (not isinstance(path,list) or not all(isinstance(p,str) for p in path)): raise ValueError('Invalid script path')
+                removed=self.store.clear(args['studio_id'],self.owner,path,bool(args.get('force')))
+                return {'released':bool(removed),'removed':removed}
             # Validate the path without contacting Studio.
-            path=args['path']
+            path=args.get('path')
             if not isinstance(path,list) or not all(isinstance(p,str) for p in path): raise ValueError('Invalid script path')
             resource='script:'+args['studio_id']+':'+json.dumps(path)
-            action=args['action']
             if action=='acquire': return {'token':self.store.acquire(resource,self.owner,args.get('ttl',600),conflicts=('studio:'+args['studio_id'],)),'session_id':self.owner}
             token=args['token']
             if action=='release': return {'released':self.store.release(token,self.owner)}

@@ -62,6 +62,24 @@ class WorkbenchTests(unittest.TestCase):
             with self.wb.store.lease('uncertain','a'): raise TimeoutError()
         with self.assertRaises(ValueError): self.wb.store.acquire('uncertain','b')
 
+    def test_release_without_token_clears_stuck_leases(self):
+        mine=self.wb.owner
+        self.wb.store.acquire('studio:test',mine)
+        self.wb.store.acquire('script:test:'+json.dumps(['A','B']),mine)
+        self.wb.store.acquire('script:test:'+json.dumps(['C']),mine)
+        self.wb.store.acquire('studio:other',mine)
+        self.wb.store.acquire('script:test:'+json.dumps(['D']),'someone')
+        result=self.wb.call('lock',{'studio_id':'test','action':'release','path':['A']})
+        self.assertEqual({r['resource'] for r in result['removed']},{'studio:test','script:test:["A", "B"]'})
+        with self.assertRaises(ValueError): self.wb.store.acquire('script:test:'+json.dumps(['C']),'x')
+        result=self.wb.call('lock',{'studio_id':'test','action':'release'})
+        self.assertEqual([r['resource'] for r in result['removed']],['script:test:["C"]'])
+        with self.assertRaises(ValueError): self.wb.store.acquire('script:test:'+json.dumps(['D']),'x')
+        result=self.wb.call('lock',{'studio_id':'test','action':'release','force':True})
+        self.assertEqual(result['removed'],[{'resource':'script:test:["D"]','owner':'someone'}])
+        self.assertFalse(self.wb.call('lock',{'studio_id':'test','action':'release'})['released'])
+        with self.assertRaises(ValueError): self.wb.store.acquire('studio:other','x')
+
     def test_history_survives_new_instance(self):
         revision=self.wb.store.record('test',self.args['path'],'old','test','owner')
         other=Workbench(self.wb.rpc,self.root/'data',self.wb.workspace)
