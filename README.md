@@ -97,7 +97,7 @@ python -m pip install -r enhanced/monitor-requirements.txt
 python enhanced/monitor.py
 ~~~
 
-The monitor and clients share a data directory. By default, this is `%LOCALAPPDATA%\StudioMCPExtra`. If you set `--data-dir` for the server, pass the same path to the monitor. Use **Hide cursors** to hide agent cursors in Studio. The server also accepts `--no-cursors` and `--no-monitor`.
+The monitor and clients share a data directory. By default, this is `%LOCALAPPDATA%\StudioMCPExtra`. If you set `--data-dir` for the server, pass the same path to the monitor. Use **Hide cursors** to hide agent cursors in Studio. The server also accepts `--no-cursors`, `--no-monitor` and `--no-focus` (do not bring Studio to the front for screen captures and synthetic input).
 
 ## Connect Blender
 
@@ -150,5 +150,7 @@ cargo build --locked --release --manifest-path enhanced/bootstrap/Cargo.toml
 Copy-Item enhanced/bootstrap/target/release/foundry-bootstrap.exe enhanced/foundry-bootstrap.exe
 python -m unittest discover -s tests
 ~~~
+
+To cut a release (bump, catalogs, tests, build, commit, zip, push, GitHub release with the Blender add-on, update check), write the release notes to a Markdown file and run `python scripts/release.py 1.2.3 --notes notes.md --install C:\Tools\Foundry-MCP`. It works in a temporary worktree, so uncommitted work in your checkout is kept. Add `--no-publish` to only build and test.
 
 Foundry is an independent project based on the [open-source Roblox Studio MCP server](https://github.com/Roblox/studio-rust-mcp-server). See the [MIT license](LICENSE) and [third-party notices](enhanced/THIRD-PARTY.md).

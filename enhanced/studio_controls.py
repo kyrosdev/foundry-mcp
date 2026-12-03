@@ -136,16 +136,10 @@ def call_controls(workbench, studio, payload):
               for entry in windows]
     if titles.count(title.removesuffix(" - Roblox Studio")) != 1:
         raise ValueError("Studio windows with identical titles cannot be targeted")
-    # Use exact title matching and pass user strings only as subprocess arguments.
+    from studio_window import window_handle
+
     shell = ["powershell.exe","-NoProfile","-NonInteractive"]
-    lookup = subprocess.run(shell + ["-Command",
-        "Get-Process RobloxStudioBeta | ForEach-Object { "
-        "if ($_.MainWindowHandle) { @{title=$_.MainWindowTitle;window=[long]$_.MainWindowHandle} | ConvertTo-Json -Compress } }"],
-        capture_output=True, text=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
-    handles = [row["window"] for line in lookup.stdout.splitlines() if line.strip()
-               if (row := json.loads(line))["title"] == title]
-    if len(handles) != 1:
-        raise ValueError("Expected one local Studio window with title " + title)
+    handles = [window_handle(title)]
     if action.endswith("_at"):
         x,y = payload.get("x"),payload.get("y")
         if type(x) is not int or type(y) is not int or not 0 <= x < 16384 or not 28 <= y <= 130:

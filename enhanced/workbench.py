@@ -30,6 +30,7 @@ from studio_publish import StudioPublish, schema as studio_publish_schema
 from workflows import Workflows, schema as workflow_schema
 from game_tools import GameTools, schema as game_tools_schema
 from test_tools import TestTools, schema as test_tools_schema
+from play_queue import PlayQueue, SCHEMA as PLAY_QUEUE_SCHEMA, schema as play_queue_schema
 
 ROOT = Path(__file__).resolve().parent
 
@@ -127,17 +128,31 @@ class Store:
                 try: requested=json.loads(serialized)
                 except ValueError: requested=None
                 if isinstance(requested,list):
-                    for held in db.execute('SELECT resource FROM locks'):
+                    for held in db.execute('SELECT resource,owner,expires FROM locks').fetchall():
                         if held['resource'].startswith(prefix+':'):
                             try: existing=json.loads(held['resource'][len(prefix)+1:])
                             except ValueError:continue
                             if requested[:len(existing)]==existing or existing[:len(requested)]==requested:
-                                raise ValueError('Resource overlaps an existing reservation')
+                                raise ValueError('Resource overlaps an existing reservation: '+self.describe(db,held,owner))
             for key in (resource, *conflicts):
-                prior = db.execute('SELECT owner,expires FROM locks WHERE resource=?', (key,)).fetchone()
-                if prior: raise ValueError(f'Resource locked by {prior["owner"]} until {prior["expires"]}')
+                prior = db.execute('SELECT resource,owner,expires FROM locks WHERE resource=?', (key,)).fetchone()
+                if prior: raise ValueError('Resource locked: '+self.describe(db,prior,owner))
             db.execute('INSERT INTO locks VALUES(?,?,?,?)', (resource, owner, token, time.time()+ttl))
         return token
+
+    def describe(self, db, row, requester=None):
+        # Say who holds a lock, for how long, and how to free it, instead of a raw id and epoch.
+        resource, holder = row['resource'], row['owner']
+        found = db.execute('SELECT label FROM sessions WHERE id=?', (holder,)).fetchone()
+        who = 'this session' if holder == requester else f'{found["label"] if found and found["label"] else "another session"} (session {holder[:8]})'
+        left = max(0, round(row['expires'] - time.time()))
+        text = f'{resource} is held by {who} for {left} more s'
+        studio = resource[len('studio:'):] if resource.startswith('studio:') else (resource[len('script:'):].split(':[',1)[0] if resource.startswith('script:') else None)
+        if studio:
+            hint = {'studio_id': studio, 'action': 'release'}
+            if holder != requester: hint['force'] = True
+            text += ('. A timed-out call may still be running. ' if holder == requester else '. If that session is stuck, ') + 'free it with extra_lock ' + json.dumps(hint)
+        return text
 
     def release(self, token, owner):
         with self.connect() as db:
@@ -242,7 +257,7 @@ def definitions():
                  'profile_seconds':{'type':'number','minimum':0.25,'maximum':10},
                  'remote_probe':{'type':'object'}},'additionalProperties':False}},
               'cleanup':{'type':'boolean','default':True}}, ('studio_id','steps')),
-    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool) + test_tools_schema(tool)
+    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool) + test_tools_schema(tool) + play_queue_schema(tool)
 
 class Workbench:
     def __init__(self, rpc, directory, workspace, label='MCP client'):
@@ -254,7 +269,7 @@ class Workbench:
         self.agents={self.connection_id:{'name':label,'active':True}}
         self.verified = {}
         self.store = Store(directory, schemas=(Team.SCHEMA, Observatory.SCHEMA, EventHub.SCHEMA,
-                                               Advanced.SCHEMA, Workflows.SCHEMA),
+                                               Advanced.SCHEMA, Workflows.SCHEMA, PLAY_QUEUE_SCHEMA),
                            session=(self.connection_id, label))
         self.team=Team(self)
         self.live=Observatory(self,self.team)
@@ -269,6 +284,7 @@ class Workbench:
         self.workflows = Workflows(self)
         self.game = GameTools(self)
         self.test_tools = TestTools(self)
+        self.play_queue = PlayQueue(self)
         self.auto_bind_projects=False
 
     @property
@@ -329,6 +345,8 @@ class Workbench:
         return self.rpc(method,params,**options)
 
     def close(self):
+        try: self.play_queue.close(self.agent_ids())
+        except Exception: pass
         self.sync_watch.close()
         self.live.close()
         self.team.close()
@@ -437,12 +455,13 @@ class Workbench:
         self.team.authorize_write(studio,path)
         prefix = 'script:'+studio+':'
         with self.store.connect() as db:
-            rows = db.execute('SELECT resource,owner FROM locks WHERE expires>? AND owner!=?', (time.time(),self.owner)).fetchall()
-        for row in rows:
-            if row['resource'].startswith(prefix):
-                try: held=json.loads(row['resource'][len(prefix):])
-                except ValueError:continue
-                if path[:len(held)]==held or held[:len(path)]==path:raise ValueError('Script overlaps a resource reserved by another session')
+            rows = db.execute('SELECT resource,owner,expires FROM locks WHERE expires>? AND owner!=?', (time.time(),self.owner)).fetchall()
+            for row in rows:
+                if row['resource'].startswith(prefix):
+                    try: held=json.loads(row['resource'][len(prefix):])
+                    except ValueError:continue
+                    if path[:len(held)]==held or held[:len(path)]==path:
+                        raise ValueError('Script overlaps a resource reserved by another session: '+self.store.describe(db,row,self.owner))
 
     def put(self, args):
         studio, path = args['studio_id'], args['path']
@@ -593,6 +612,7 @@ class Workbench:
         if name == 'publish_open_place': return self.studio_publish.call(args)
         if name in ('game_luau', 'capture_sheet', 'place_index'): return self.game.call(name, args)
         if name in ('game_trace', 'animation_read', 'pretest'): return self.test_tools.call(name, args)
+        if name == 'play_queue': return self.play_queue.call(args)
         if name in ('scenario', 'analytics', 'game_pass', 'cloud_catalog', 'datastore',
                     'cloud_luau', 'place_publish', 'roblox_lookup', 'asset_upload'):
             return self.workflows.call(name, args)
@@ -655,6 +675,9 @@ class Workbench:
 
     def playtest(self,args,studio_locked=False):
         self.team.authorize_studio_action(args['studio_id'])
+        # Refuse before any step runs; the Studio RPC wrapper also checks each start_stop_play.
+        if any(isinstance(step,dict) and step.get('tool')=='start_stop_play' for step in args.get('steps') or []):
+            self.play_queue.check(args['studio_id'])
         steps=args['steps']
         if not isinstance(steps,list) or not 1<=len(steps)<=30: raise ValueError('Scenario requires 1..30 steps')
         allowed={'start_stop_play','execute_luau','game_luau','character_navigation','user_keyboard_input','user_mouse_input','screen_capture','get_console_output','get_studio_state'}
