@@ -18,6 +18,8 @@ TRANSIENT_RETRIES = 2
 TRANSIENT_WAIT = 1.0
 MAX_TEXT = 60_000
 HEAD_TEXT = 40_000
+OUTPUT_FILES = 30
+OUTPUT_AGE = 24 * 3600
 KEEP_IDS = 7 * 24 * 3600
 
 
@@ -167,6 +169,20 @@ class Guard:
         rows = self.ids.observe(listing)
         return self.ids.replacement(stale, rows)
 
+    def prune(self, keep):
+        """Saved outputs are only for the agent that just got cut: drop files over a day old, keep 30 at most."""
+        try:
+            files = sorted(self.outputs.glob("*.txt"), key=lambda file: file.stat().st_mtime, reverse=True)
+        except OSError:
+            return
+        now = time.time()
+        for index, file in enumerate(files):
+            try:
+                if file != keep and (index >= OUTPUT_FILES or now - file.stat().st_mtime > OUTPUT_AGE):
+                    file.unlink()
+            except OSError:
+                pass
+
     def trim(self, result, name):
         text = result_text(result)
         if len(text) <= MAX_TEXT:
@@ -177,6 +193,7 @@ class Guard:
             path.write_text(text, encoding="utf-8")
         except OSError:
             return result
+        self.prune(keep=path)
         head = text[:HEAD_TEXT]
         lines = text.count("\n") + 1
         note = (f"\n\n[Foundry] Output cut at {len(head):,} of {len(text):,} characters ({lines:,} lines). "

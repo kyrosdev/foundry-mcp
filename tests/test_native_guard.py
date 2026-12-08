@@ -142,6 +142,23 @@ class GuardTests(unittest.TestCase):
         result, _ = self.call([big], params, True)
         self.assertNotIn('structuredContent', result)
 
+    def test_saved_outputs_are_pruned(self):
+        import os, time
+        outputs = Path(self.dir.name) / 'outputs'
+        outputs.mkdir()
+        old = outputs / 'old.txt'
+        old.write_text('x')
+        stale = time.time() - native_guard.OUTPUT_AGE - 60
+        os.utime(old, (stale, stale))
+        for index in range(native_guard.OUTPUT_FILES + 5):
+            (outputs / f'n{index}.txt').write_text('x')
+        params = {'name': 'script_read', 'arguments': {'studio_id': 'a'}}
+        self.call([text('z' * 70_000)], params, True)
+        left = list(outputs.glob('*.txt'))
+        self.assertFalse(old.exists())
+        self.assertEqual(len(left), native_guard.OUTPUT_FILES)
+        self.assertTrue(any(file.name.startswith('script_read-') for file in left))
+
     def test_small_output_untouched(self):
         params = {'name': 'script_read', 'arguments': {'studio_id': 'a'}}
         result, _ = self.call([text('short')], params, True)
