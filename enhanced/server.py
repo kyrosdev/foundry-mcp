@@ -141,6 +141,9 @@ def windows_upstream(launcher):
 
 
 def main():
+    # MCP clients send UTF-8. A piped stdin on Windows defaults to the ANSI code page
+    # (cp1252), which turned "ú" into "Ãº" in every tool argument sent to Studio.
+    sys.stdin.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--upstream', nargs=argparse.REMAINDER,
                         help='Upstream executable and arguments (must be last option)')
