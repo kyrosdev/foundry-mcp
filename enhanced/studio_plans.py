@@ -5,7 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import os
 from pathlib import Path
+import re
 import tempfile
+import time
 
 from impact import impact
 from team import integer
@@ -14,6 +16,7 @@ ROOT = Path(__file__).resolve().parent
 PROPERTIES = (ROOT / "operations.luau").read_text(encoding="utf-8").split("local function attributes(instance)", 1)[0]
 SNAPSHOT_RESPONSE = (ROOT / "snapshot_response.luau").read_text(encoding="utf-8")
 MIXED_OPERATIONS = (ROOT / "mixed.luau").read_text(encoding="utf-8-sig")
+TRANSFER = (ROOT / "transfer.luau").read_text(encoding="utf-8")
 PATH = {"type":"array", "items":{"type":"string"}, "minItems":1, "maxItems":64}
 
 
@@ -23,6 +26,16 @@ def path_arg(value):
     ):
         raise ValueError("Expected 1..64 exact path segments")
     return value
+
+
+def model_roots(paths):
+    if not isinstance(paths,list) or not 1 <= len(paths) <= 30:
+        raise ValueError("Select one to thirty model roots")
+    paths = sorted((path_arg(path) for path in paths), key=len)
+    for index,path in enumerate(paths):
+        if any(path[:len(parent)] == parent for parent in paths[:index]):
+            raise ValueError("Model roots overlap")
+    return paths
 
 
 def schema(tool):
@@ -38,6 +51,18 @@ def schema(tool):
             "studio_id":{"type":"string"}, "file":{"type":"string"},
             "paths":{"type":"array","items":PATH,"minItems":1,"maxItems":30},
         }, ("studio_id","file","paths")),
+        tool("transfer", "Copy instance subtrees from one Studio window (studio_id) into another (target_studio_id) in one undo step. "
+             "Reports references to objects left behind, requires of modules not copied, animation/audio ids that may need "
+             "permission in the other experience, and non-archivable objects that are dropped. dry_run returns that report "
+             "and name conflicts without writing.", {
+            "studio_id":{"type":"string","description":"Source Studio window."},
+            "target_studio_id":{"type":"string","description":"Destination Studio window."},
+            "paths":{"type":"array","items":PATH,"minItems":1,"maxItems":30},
+            "parent":{**PATH,"description":"Destination parent for every root. Default: the same parent path as in the source."},
+            "conflict":{"enum":["fail","replace","rename"],"default":"fail",
+                        "description":"When the destination already has a child with the same name."},
+            "dry_run":{"type":"boolean","default":False},
+        }, ("studio_id","target_studio_id","paths")),
         tool("mixed_changes", "Stage, validate on a local copy, apply and roll back mixed Studio edits.", {
             "action":{"enum":["prepare","status","apply","rollback","validate","compare_plans","export_scene","prepare_scene","remote_handlers"]},
             "studio_id":{"type":"string"}, "plan_id":{"type":"string"}, "format":{"type":"boolean"},
@@ -87,6 +112,8 @@ class StudioPlans:
     def call(self, name, args):
         if name == "model_export":
             return self.export_model(args)
+        if name == "transfer":
+            return self.transfer(args)
         if name == "impact":
             target = tuple(path_arg(args["path"]))
             limit = integer(args.get("limit", 10), 1, 50, "limit")
@@ -286,13 +313,7 @@ class StudioPlans:
         file = (self.wb.workspace / relative).resolve()
         if relative.is_absolute() or file.suffix.lower() != ".rbxm" or not file.is_relative_to(self.wb.workspace):
             raise ValueError("Use a workspace-relative .rbxm file")
-        paths = args["paths"]
-        if not isinstance(paths,list) or not 1 <= len(paths) <= 30:
-            raise ValueError("Select one to thirty model roots")
-        paths = sorted((path_arg(path) for path in paths), key=len)
-        for index,path in enumerate(paths):
-            if any(path[:len(parent)] == parent for parent in paths[:index]):
-                raise ValueError("Model export roots overlap")
+        paths = model_roots(args["paths"])
         if file.exists():
             raise ValueError("Export file already exists")
         payload = json.dumps({"paths":paths},ensure_ascii=True)
@@ -318,6 +339,77 @@ class StudioPlans:
         finally:
             Path(temporary).unlink(missing_ok=True)
         return {"file":str(file),"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+
+    def transfer_luau(self, studio, payload, data=None, write=False):
+        code = 'local payload = game:GetService("HttpService"):JSONDecode(' + json.dumps(json.dumps(payload,ensure_ascii=True)) + ')\n'
+        if data is not None:
+            # Base64 has no quote, backslash or newline characters: safe as a Luau string literal.
+            code += 'local data = "' + data + '"\n'
+        code += TRANSFER
+        rpc = self.wb.rpc if write else self.wb.read_rpc
+        response = rpc("tools/call",{"name":"execute_luau","arguments":{"studio_id":studio,"datamodel_type":"Edit","code":code}})
+        if response.get("isError"):
+            raise ValueError(str(response.get("content")))
+        return json.loads(response["content"][0]["text"])
+
+    def transfer(self, args):
+        started = time.perf_counter()
+        source, target = args["studio_id"], args["target_studio_id"]
+        if not isinstance(target,str) or not target:
+            raise ValueError("target_studio_id is required")
+        paths = model_roots(args["paths"])
+        conflict = args.get("conflict","fail")
+        if conflict not in ("fail","replace","rename"):
+            raise ValueError("conflict must be fail, replace or rename")
+        if conflict == "replace" and source == target:
+            raise ValueError("replace inside one Studio window would remove the source; use rename or another parent")
+        dry_run = bool(args.get("dry_run",False))
+        parent = path_arg(args["parent"]) if "parent" in args else None
+        if not dry_run:
+            self.wb.team.authorize_studio_action(target)
+        captured = self.transfer_luau(source,{"phase":"capture","paths":paths,"serialize":not dry_run})
+        parents = [parent]*len(paths) if parent else captured["parents"]
+        placement = {"parents":parents,"names":captured["names"],"conflict":conflict}
+        summary = {"source":source,"target":target,"roots":len(paths),"instances":captured["instances"],**captured["report"]}
+        # Cheap target check before reading the model: missing parents and conflicts fail here.
+        check = self.transfer_luau(target,{"phase":"check",**placement})
+        same = None if 0 in (check["game_id"],captured["game_id"]) else check["game_id"] == captured["game_id"]
+        if dry_run:
+            return {**summary,"dry_run":True,"conflicts":check["conflicts"],"same_experience":same}
+        if check["conflicts"] and conflict == "fail":
+            self.transfer_luau(source,{"phase":"chunk","token":captured["token"],"offset":captured["length"]})
+            raise ValueError("Target already has objects with these names; pass conflict replace or rename: "
+                             + json.dumps(check["conflicts"][:10]))
+        blocks, offset, done = [], 0, False
+        while not done:
+            chunk = self.transfer_luau(source,{"phase":"chunk","token":captured["token"],"offset":offset})
+            if chunk["next_offset"] != offset+len(chunk["block"]):
+                raise ValueError("Transfer chunk sequence mismatch")
+            blocks.append(chunk["block"]);offset = chunk["next_offset"];done = chunk["done"]
+        data = "".join(blocks)
+        if len(data) != captured["length"] or not re.fullmatch(r"[A-Za-z0-9+/]*={0,2}",data):
+            raise ValueError("Transfer data is incomplete or invalid")
+        with self.wb.store.lease("studio:"+target,self.wb.owner):
+            with self.wb.store.connect() as db:
+                held = next((row for row in db.execute("SELECT resource,owner,expires FROM locks WHERE owner != ? AND expires > ?",
+                                                       (self.wb.owner,time.time())) if row["resource"].startswith("script:"+target+":")),None)
+                if held:
+                    raise ValueError("Another session holds a script lock in the target Studio: "+self.wb.store.describe(db,held,self.wb.owner))
+            if self.wb.auto_bind_projects:
+                self.wb.advanced.auto_bind(target)
+            operation = self.wb.advanced.begin(target,[],[],kind="transfer",state="applying")
+            try:
+                placed = self.transfer_luau(target,{"phase":"place",**placement},data,write=True)
+            except (TimeoutError,ConnectionError) as error:
+                self.wb.advanced.finish(operation,"uncertain",{"error":str(error),"source":source})
+                raise
+            except Exception as error:
+                self.wb.advanced.finish(operation,"failed",{"error":str(error),"source":source})
+                raise
+            self.wb.advanced.finish(operation,"committed",{"source":source,"placed":placed["placed"]})
+        return {**summary,"bytes":captured["bytes"],"placed":placed["placed"],"replaced":placed["replaced"],
+                "same_experience":same,
+                "seconds":round(time.perf_counter()-started,3),"undo":"One Ctrl+Z in the target Studio removes the transfer"}
 
     def prepare(self, args, from_scene=False):
         from workbench import diff, digest

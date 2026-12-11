@@ -604,7 +604,7 @@ class Workbench:
         if name.startswith('web_'):return self.web.call(name,args)
         if name.startswith('api_') or name=='project_check':return self.api.call(name,args)
         if name in ('project_bind','changes','recover','evidence','receipt','metrics'):return self.advanced.call(name,args)
-        if name in ('impact', 'mixed_changes', 'model_export'): return self.plans.call(name, args)
+        if name in ('impact', 'mixed_changes', 'model_export', 'transfer'): return self.plans.call(name, args)
         if name == 'project_sync': return self.project_sync.call(args)
         if name == 'project_sync_watch': return self.sync_watch.call(args)
         if name == 'multiplayer_test': return self.testing.multiplayer(args)
