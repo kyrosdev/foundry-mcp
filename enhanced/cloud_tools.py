@@ -9,6 +9,9 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+# .rbx is the ZIP-based Roblox Archive; Studio opens and saves all three.
+PLACE_FILES = (".rbxl", ".rbxlx", ".rbx")
+
 
 def schema(tool):
     string = {"type":"string"}
@@ -389,16 +392,21 @@ class CloudTools:
         endpoint = "/cloud/v2/" + path + ("/logs" + query(args) if action == "logs" else "")
         return self.workflows.cloud(studio,"GET",endpoint,"universe.place.luau-execution-session:read",readonly=True)
 
-    def place_file(self, relative):
+    def place_file(self, relative, archive=False):
+        """archive=True also accepts .rbx, which Studio opens but the Open Cloud publish endpoint does not document."""
         candidate = Path(relative)
         path = (self.wb.workspace / candidate).resolve()
-        if candidate.is_absolute() or not path.is_relative_to(self.wb.workspace) or path.suffix.lower() not in (".rbxl",".rbxlx"):
-            raise ValueError("Use a workspace-relative .rbxl or .rbxlx file")
+        suffix = path.suffix.lower()
+        if suffix == ".rbx" and not archive:
+            raise ValueError("Publishing with an API key takes .rbxl or .rbxlx. For a .rbx archive use transport studio, "
+                             "or save the place as .rbxl in Studio.")
+        if candidate.is_absolute() or not path.is_relative_to(self.wb.workspace) or suffix not in PLACE_FILES:
+            raise ValueError("Use a workspace-relative .rbxl, .rbxlx or .rbx place file")
         with path.open("rb") as stream:
             data = stream.read(100_000_001)
         if not 0 < len(data) <= 100_000_000:
             raise ValueError("Place file is empty or exceeds the 100 MB transfer budget")
-        return data, "application/xml" if path.suffix.lower() == ".rbxlx" else "application/octet-stream"
+        return data, "application/xml" if suffix == ".rbxlx" else "application/octet-stream"
 
     def publish(self, studio, universe, args):
         place, action = numeric(args["place_id"]), args["action"]

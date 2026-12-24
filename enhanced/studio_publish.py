@@ -216,7 +216,7 @@ class StudioPublish:
             title, universe = self.target(studio,place)
             if Path(args["file"]).is_absolute():
                 raise ValueError("Use a workspace-relative place file")
-            data, _ = self.wb.workflows.cloud_tools.place_file(args["file"])
+            data, _ = self.wb.workflows.cloud_tools.place_file(args["file"], archive=True)
             plan = {"file":args["file"],"sha256":hashlib.sha256(data).hexdigest(),"place_id":place,
                     "universe":universe,"destination":title}
             identifier = self.wb.advanced.begin(studio,None,plan,kind="publish_file_dialog")
@@ -236,7 +236,7 @@ class StudioPublish:
                 self.wb.team.authorize_studio_action(studio)
                 if row["state"] != "prepared":
                     raise ValueError("Publication plan is not ready")
-                data, _ = self.wb.workflows.cloud_tools.place_file(plan["file"])
+                data, _ = self.wb.workflows.cloud_tools.place_file(plan["file"], archive=True)
                 if hashlib.sha256(data).hexdigest() != plan["sha256"]:
                     raise ValueError("Place file changed since preview")
                 path = (self.wb.workspace/plan["file"]).resolve()

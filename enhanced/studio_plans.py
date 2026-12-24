@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 
+from cloud_tools import PLACE_FILES
 from impact import impact
 from team import integer
 
@@ -271,8 +272,8 @@ class StudioPlans:
             windows = {item["id"]:item for item in json.loads(windows["content"][0]["text"])["studios"]}
             target = windows.get(copy)
             if (not target or target.get("mode") != "Edit" or target.get("persistedToCloud")
-                    or Path(target.get("file") or "").suffix.lower() not in (".rbxl",".rbxlx")):
-                raise ValueError("Open a local .rbxl or .rbxlx copy in a separate Edit window")
+                    or Path(target.get("file") or "").suffix.lower() not in PLACE_FILES):
+                raise ValueError("Open a local .rbxl, .rbxlx or .rbx copy in a separate Edit window")
             source_window = windows.get(source)
             if not source_window or source_window.get("mode") != "Edit":
                 raise ValueError("The source window must also be in Edit mode")

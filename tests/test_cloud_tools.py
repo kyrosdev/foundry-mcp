@@ -36,6 +36,14 @@ class CloudToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not ready"):
                 self.cloud.publish("window", 1, apply)
 
+    def test_archive_places_open_in_studio_but_not_through_the_api_key(self):
+        (self.workspace / "qa.rbx").write_bytes(b"PK")
+        self.assertEqual(self.cloud.place_file("qa.rbx", archive=True), (b"PK", "application/octet-stream"))
+        with self.assertRaisesRegex(ValueError, "transport studio"):
+            self.cloud.publish("window", 1, {"place_id":"2","file":"qa.rbx","action":"prepare"})
+        with self.assertRaisesRegex(ValueError, "place file"):
+            self.cloud.place_file("qa.rbxm", archive=True)
+
     def test_datastore_update_keeps_etag_and_metadata(self):
         entry = {"etag":"original","value":5,"users":["users/1"],"attributes":{"marker":True}}
         with patch("cloud_tools.api_key_request", side_effect=[entry,{"value":7}]) as request:
