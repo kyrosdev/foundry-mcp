@@ -97,7 +97,7 @@ python -m pip install -r enhanced/monitor-requirements.txt
 python enhanced/monitor.py
 ~~~
 
-The monitor and clients share a data directory. By default, this is `%LOCALAPPDATA%\StudioMCPExtra`. If you set `--data-dir` for the server, pass the same path to the monitor. Use **Hide cursors** to hide agent cursors in Studio. The server also accepts `--no-cursors`, `--no-monitor` and `--no-focus` (do not bring Studio to the front for screen captures and synthetic input).
+The monitor and clients share a data directory. By default, this is `%LOCALAPPDATA%\StudioMCPExtra`. If you set `--data-dir` for the server, pass the same path to the monitor. Use **Hide cursors** to hide agent cursors in Studio. The server also accepts `--no-cursors`, `--no-monitor` and `--no-focus` (do not restore a minimized Studio window for captures and synthetic input).
 
 ## Connect Blender
 

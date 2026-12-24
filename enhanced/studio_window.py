@@ -1,15 +1,13 @@
-"""Find a Studio window by studio_id and bring it to the front around tools that need focus."""
-from contextlib import contextmanager
+"""Find a Studio window by studio_id and keep it usable for captures and input, without taking the user's focus."""
 import json
 import subprocess
 import sys
-import threading
 import time
 
-# Studio throttles rendering and drops synthetic input while it is in the background:
-# captures come out dark and mouse/keyboard calls time out. These tools get focus first.
-FOCUS_TOOLS = frozenset({"screen_capture", "video_capture", "user_mouse_input", "user_keyboard_input"})
-SETTLE_SECONDS = 0.25
+# Since 2026-12-16 Studio renders at full rate and takes synthetic input behind other windows while an agent works
+# (measured that day's build: captures, video, keys and clicks). Only a minimized window still needs help.
+WINDOW_TOOLS = frozenset({"screen_capture", "video_capture", "user_mouse_input", "user_keyboard_input"})
+SETTLE_SECONDS = 0.5
 _cache = {}
 _user = None
 
@@ -21,14 +19,10 @@ def user32():
         from ctypes import wintypes
         user = ctypes.WinDLL("user32", use_last_error=True)
         for name, args, result in (
-            ("GetForegroundWindow", (), wintypes.HWND),
-            ("SetForegroundWindow", (wintypes.HWND,), wintypes.BOOL),
-            ("BringWindowToTop", (wintypes.HWND,), wintypes.BOOL),
             ("IsWindow", (wintypes.HWND,), wintypes.BOOL),
             ("IsIconic", (wintypes.HWND,), wintypes.BOOL),
             ("ShowWindow", (wintypes.HWND, ctypes.c_int), wintypes.BOOL),
-            ("GetWindowThreadProcessId", (wintypes.HWND, ctypes.c_void_p), wintypes.DWORD),
-            ("AttachThreadInput", (wintypes.DWORD, wintypes.DWORD, wintypes.BOOL), wintypes.BOOL),
+            ("SetWindowPos", (wintypes.HWND, wintypes.HWND, *(ctypes.c_int,) * 4, wintypes.UINT), wintypes.BOOL),
         ):
             function = getattr(user, name)
             function.argtypes, function.restype = args, result
@@ -73,29 +67,29 @@ def find_window(workbench, studio):
     return _cache[studio]
 
 
-def bring_to_front(window):
-    """Make window the foreground window. Returns True when it is."""
-    import ctypes
+def restore_behind(window):
+    """Un-minimize window under the others, without activating it. Returns True when it was minimized."""
     user = user32()
-    if user.GetForegroundWindow() == window:
-        return True
-    if user.IsIconic(window):
-        user.ShowWindow(window, 9)  # SW_RESTORE
-    # Windows only lets the thread that owns the foreground hand it over: borrow its input queue.
-    current = ctypes.windll.kernel32.GetCurrentThreadId()
-    owner = user.GetWindowThreadProcessId(user.GetForegroundWindow(), None)
-    attached = owner and owner != current and user.AttachThreadInput(current, owner, True)
+    if not user.IsIconic(window):
+        return False
+    user.ShowWindow(window, 4)  # SW_SHOWNOACTIVATE
+    user.SetWindowPos(window, 1, 0, 0, 0, 0, 0x13)  # HWND_BOTTOM; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    return True
+
+
+def prepare_window(workbench, studio, name, enabled=True):
+    """Before a capture or input call: a minimized Studio neither renders nor takes input, so restore it. Best effort."""
+    if not enabled or name not in WINDOW_TOOLS or sys.platform != "win32" or not studio:
+        return
     try:
-        user.BringWindowToTop(window)
-        user.SetForegroundWindow(window)
-    finally:
-        if attached:
-            user.AttachThreadInput(current, owner, False)
-    return user.GetForegroundWindow() == window
+        if restore_behind(find_window(workbench, studio)):
+            time.sleep(SETTLE_SECONDS)
+    except Exception:
+        pass
 
 
 class StudioRPC:
-    """Wrap the bridge given to the Workbench: its own capture/input calls (playtests, contact sheets) get focus,
+    """Wrap the bridge given to the Workbench: its own capture/input calls (playtests, contact sheets) are prepared too,
     and every path that starts or stops Play (playtests, scenarios, repro) respects the Play queue."""
     supports_read_retry = True
 
@@ -107,84 +101,5 @@ class StudioRPC:
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         if name == "start_stop_play" and self.workbench is not None and arguments.get("studio_id"):
             self.workbench.play_queue.check(arguments["studio_id"])
-        with focus_for(self.workbench, arguments.get("studio_id"), name, arguments, self.enabled):
-            return self.bridge.request(method, params, client_id, timeout, read_only=read_only, on_late=on_late)
-
-
-def focus_for(workbench, studio, name, arguments, enabled=True):
-    """Focus context for one native call: video_capture keeps focus from its start until its stop."""
-    pin = arguments.get("is_start") is True if name == "video_capture" else None
-    return focused(workbench, studio, enabled and name in FOCUS_TOOLS, pin=pin)
-
-
-# One focus hand-off for the whole process: consecutive calls (playtest steps, a recording) keep Studio in front,
-# and focus goes back RESTORE_DELAY seconds after the last one, only if Studio is still the foreground window.
-RESTORE_DELAY = 2.0
-PIN_LIMIT = 600.0
-_focus = {"lock": threading.Lock(), "depth": 0, "previous": None, "window": None, "pinned": False, "timer": None}
-
-
-def _schedule_restore(delay):
-    if _focus["timer"]:
-        _focus["timer"].cancel()
-    timer = threading.Timer(delay, _restore)
-    timer.daemon = True
-    _focus["timer"] = timer
-    timer.start()
-
-
-def _restore():
-    with _focus["lock"]:
-        if _focus["depth"]:
-            return
-        previous, window = _focus["previous"], _focus["window"]
-        _focus.update(previous=None, window=None, pinned=False, timer=None)
-    try:
-        user = user32()
-        # If someone clicked elsewhere meanwhile, leave their choice alone.
-        if previous and user.IsWindow(previous) and user.GetForegroundWindow() == window:
-            bring_to_front(previous)
-    except Exception:
-        pass
-
-
-@contextmanager
-def focused(workbench, studio, enabled=True, pin=None):
-    """Bring the Studio window forward for the call and give focus back a little later. Best effort.
-
-    pin=True keeps focus after the call (until a later call with pin=False, or PIN_LIMIT seconds)."""
-    if not enabled or sys.platform != "win32" or not studio:
-        yield None
-        return
-    try:
-        user = user32()
-        window = find_window(workbench, studio)
-        with _focus["lock"]:
-            if _focus["timer"]:
-                _focus["timer"].cancel()
-                _focus["timer"] = None
-            current = user.GetForegroundWindow()
-            if _focus["window"] != window:
-                # First call, or another Studio window: remember what the user had in front.
-                if _focus["window"] is None:
-                    _focus["previous"] = current if current != window else None
-                _focus["window"] = window
-            _focus["depth"] += 1
-    except Exception:
-        yield None
-        return
-    try:
-        try:
-            moved = current != window and bring_to_front(window)
-        except Exception:
-            moved = False
-        if moved:
-            time.sleep(SETTLE_SECONDS)
-        yield window
-    finally:
-        with _focus["lock"]:
-            _focus["depth"] -= 1
-            if pin is not None:
-                _focus["pinned"] = pin
-            if _focus["depth"] == 0:
-                _schedule_restore(PIN_LIMIT if _focus["pinned"] else RESTORE_DELAY)
+        prepare_window(self.workbench, arguments.get("studio_id"), name, self.enabled)
+        return self.bridge.request(method, params, client_id, timeout, read_only=read_only, on_late=on_late)

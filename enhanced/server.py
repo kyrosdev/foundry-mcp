@@ -11,7 +11,7 @@ from queue import Empty, Full, Queue
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from transport import ResilientBridge, RPCError
-from studio_window import StudioRPC, focus_for
+from studio_window import StudioRPC, prepare_window
 from catalog import advertise
 from native_guard import Guard
 from version import VERSION
@@ -155,7 +155,7 @@ def main():
     parser.add_argument('--no-monitor', action='store_true', help='Disable local activity snapshots')
     parser.add_argument('--no-cursors', action='store_true', help='Disable Studio viewport cursors')
     parser.add_argument('--no-focus', action='store_true',
-                        help='Do not bring Studio to the front for screen capture and synthetic input')
+                        help='Never touch the Studio window (by default a minimized one is restored behind the others)')
     args = parser.parse_args()
     command = args.upstream
     if not command:
@@ -289,8 +289,8 @@ def main():
         arguments = params.get('arguments', {})
         studio = arguments.get('studio_id') if isinstance(arguments, dict) else None
         if not studio or readonly:
-            with focus_for(workbench, studio, name, arguments, not args.no_focus):
-                return bridge.request('tools/call', params, client_id, read_only=readonly or name=='list_roblox_studios')
+            prepare_window(workbench, studio, name, not args.no_focus)
+            return bridge.request('tools/call', params, client_id, read_only=readonly or name=='list_roblox_studios')
         if name == 'multi_edit':
             path=arguments['file_path'].split('.')
             if path[0]=='game':path=path[1:]
@@ -321,8 +321,8 @@ def main():
             if workbench.auto_bind_projects:workbench.advanced.auto_bind(studio)
             operation=workbench.advanced.begin(studio,[],[],kind='native:'+name,state='applying')
             try:
-                with focus_for(workbench, studio, name, arguments, not args.no_focus):
-                    result = bridge.request('tools/call', params, client_id, on_late=free_late(token))
+                prepare_window(workbench, studio, name, not args.no_focus)
+                result = bridge.request('tools/call', params, client_id, on_late=free_late(token))
             except Exception as error:
                 workbench.advanced.finish(operation,'uncertain',{'error':str(error),'tool':name})
                 raise

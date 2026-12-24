@@ -1,4 +1,3 @@
-from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -8,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "enhanced"))
@@ -127,88 +127,40 @@ class WorkbenchQolTests(unittest.TestCase):
         self.wb.play_queue.check("abc")
 
 
-class FocusTests(unittest.TestCase):
-    def setUp(self):
-        self.saved = {name: getattr(studio_window, name) for name in
-                      ("focused", "user32", "find_window", "bring_to_front", "RESTORE_DELAY", "SETTLE_SECONDS")}
-        studio_window._focus.update(depth=0, previous=None, window=None, pinned=False, timer=None)
-
-    def tearDown(self):
-        timer = studio_window._focus["timer"]
-        if timer: timer.cancel()
-        for name, value in self.saved.items(): setattr(studio_window, name, value)
-        studio_window._focus.update(depth=0, previous=None, window=None, pinned=False, timer=None)
-
-    def fake_desktop(self, foreground):
-        state = {"foreground": foreground, "moves": []}
-        class User:
-            def GetForegroundWindow(self): return state["foreground"]
-            def IsWindow(self, window): return True
-        def bring(window):
-            state["moves"].append(window)
-            state["foreground"] = window
-            return True
-        studio_window.user32 = lambda: User()
-        studio_window.find_window = lambda workbench, studio: 100
-        studio_window.bring_to_front = bring
-        studio_window.SETTLE_SECONDS = 0
-        studio_window.RESTORE_DELAY = 0.2
-        return state
-
-    def test_wrapper_focuses_only_capture_and_input(self):
-        seen = []
-        @contextmanager
-        def fake_focused(workbench, studio, enabled=True, pin=None):
-            seen.append((studio, enabled, pin))
-            yield None
+class WindowTests(unittest.TestCase):
+    def test_only_capture_and_input_prepare_the_window(self):
         class FakeBridge:
-            def request(self, method, params, client_id=None, timeout=180, read_only=False, on_late=None):
-                return {"method": method}
-        studio_window.focused = fake_focused
-        rpc = studio_window.StudioRPC(FakeBridge())
-        rpc.request("tools/call", {"name": "screen_capture", "arguments": {"studio_id": "abc"}})
-        rpc.request("tools/call", {"name": "execute_luau", "arguments": {"studio_id": "abc"}})
-        rpc.request("tools/call", {"name": "video_capture", "arguments": {"studio_id": "abc", "is_start": True}})
-        rpc.request("tools/call", {"name": "video_capture", "arguments": {"studio_id": "abc", "is_start": False}})
-        studio_window.StudioRPC(FakeBridge(), enabled=False).request(
-            "tools/call", {"name": "user_mouse_input", "arguments": {"studio_id": "abc"}})
-        self.assertEqual(seen, [("abc", True, None), ("abc", False, None), ("abc", True, True),
-                                ("abc", True, False), ("abc", False, None)])
+            def request(self, *args, **kwargs): return {}
+        restored = []
+        with patch.object(studio_window, "find_window", lambda workbench, studio: 100), \
+             patch.object(studio_window, "restore_behind", restored.append), patch.object(studio_window.sys, "platform", "win32"):
+            rpc = studio_window.StudioRPC(FakeBridge())
+            for name in ("screen_capture", "execute_luau", "user_keyboard_input"):
+                rpc.request("tools/call", {"name": name, "arguments": {"studio_id": "abc"}})
+            studio_window.StudioRPC(FakeBridge(), enabled=False).request(
+                "tools/call", {"name": "user_mouse_input", "arguments": {"studio_id": "abc"}})
+        self.assertEqual(restored, [100, 100])
 
-    def test_consecutive_calls_keep_focus_and_restore_once(self):
-        desktop = self.fake_desktop(foreground=7)
-        for _ in range(3):
-            with studio_window.focused(None, "abc"):
-                self.assertEqual(desktop["foreground"], 100)
-        self.assertEqual(desktop["moves"], [100])  # no hand-back between the calls
-        time.sleep(0.5)
-        self.assertEqual(desktop["moves"], [100, 7])
+    def test_minimized_window_is_restored_without_activation(self):
+        calls = []
+        class User:
+            minimized = True
+            def IsIconic(self, window): return self.minimized
+            def ShowWindow(self, window, command): calls.append(("show", command))
+            def SetWindowPos(self, window, after, x, y, width, height, flags): calls.append(("order", after, flags))
+        with patch.object(studio_window, "user32", lambda: User()):
+            self.assertTrue(studio_window.restore_behind(100))
+            self.assertEqual(calls, [("show", 4), ("order", 1, 0x13)])
+            User.minimized = False
+            self.assertFalse(studio_window.restore_behind(100))
 
-    def test_pinned_recording_keeps_focus_until_stop(self):
-        desktop = self.fake_desktop(foreground=7)
-        with studio_window.focused(None, "abc", pin=True): pass
-        time.sleep(0.4)
-        self.assertEqual(desktop["foreground"], 100)
-        with studio_window.focused(None, "abc", pin=False): pass
-        time.sleep(0.5)
-        self.assertEqual(desktop["foreground"], 7)
-
-    def test_user_clicking_elsewhere_is_left_alone(self):
-        desktop = self.fake_desktop(foreground=7)
-        with studio_window.focused(None, "abc"): pass
-        desktop["foreground"] = 55
-        time.sleep(0.5)
-        self.assertEqual(desktop["moves"], [100])
-
-    def test_focus_never_breaks_the_call(self):
+    def test_a_missing_window_never_breaks_the_call(self):
         class Broken:
             def read_rpc(self, *args, **kwargs):
                 raise ConnectionError("no Studio")
         studio_window._cache.clear()
-        studio_window.find_window = self.saved["find_window"]
-        with studio_window.focused(Broken(), "abc", True) as window:
-            self.assertIsNone(window)
-        self.assertEqual(studio_window._focus["depth"], 0)
+        with patch.object(studio_window.sys, "platform", "win32"), patch.object(studio_window, "user32", lambda: None):
+            studio_window.prepare_window(Broken(), "abc", "screen_capture")
 
     def test_wrapper_enforces_play_queue(self):
         with tempfile.TemporaryDirectory() as folder:
