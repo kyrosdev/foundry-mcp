@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 from transport import ResilientBridge, RPCError
 from studio_window import StudioRPC, focus_for
 from catalog import advertise
+from native_guard import Guard
 from version import VERSION
 INSTRUCTIONS = (
     '\nFoundry MCP: work directly when solo. When sharing work, register each participant with extra_team_join using the same project and Studio IDs. '
@@ -141,6 +142,9 @@ def windows_upstream(launcher):
 
 
 def main():
+    # MCP clients send UTF-8. A piped stdin on Windows defaults to the ANSI code page
+    # (cp1252), which turned "ú" into "Ãº" in every tool argument sent to Studio.
+    sys.stdin.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--upstream', nargs=argparse.REMAINDER,
                         help='Upstream executable and arguments (must be last option)')
@@ -171,6 +175,8 @@ def main():
             sys.stdout.flush()
 
     bridge = ResilientBridge(command, emit, stderr=sys.stderr)
+    guard = Guard(args.data_dir, lambda: bridge.request(
+        'tools/call', {'name': 'list_roblox_studios', 'arguments': {}}, None, read_only=True))
     workbench = None
     monitor = None
     activity_thread = None
@@ -264,16 +270,24 @@ def main():
             return advertise(extensions[name], full=True)
         raise ValueError(f'Unknown tool: {name}')
 
-    def native_call(params, client_id, scoped_paths=None):
-        name = params.get('name', '')
-        arguments = params.get('arguments', {})
-        studio = arguments.get('studio_id') if isinstance(arguments, dict) else None
-        with native_lock:
-            readonly = name in native_readonly
+    def is_readonly(name, arguments):
         if name == 'open_cloud_invoke':
             # Native tool also accepts writes. Only a GET without uploads can use
             # the read path without task/lease/journal overhead.
-            readonly = arguments.get('method') == 'GET' and not arguments.get('files')
+            return arguments.get('method') == 'GET' and not arguments.get('files')
+        with native_lock:
+            return name in native_readonly
+
+    def native_call(params, client_id, scoped_paths=None):
+        arguments = params.get('arguments', {})
+        readonly = is_readonly(params.get('name', ''), arguments if isinstance(arguments, dict) else {})
+        # Each retry goes through the whole call again, so a new studio_id gets its own lease.
+        return guard.call(lambda attempt: native_call_once(attempt, client_id, readonly, scoped_paths), params, readonly)
+
+    def native_call_once(params, client_id, readonly, scoped_paths=None):
+        name = params.get('name', '')
+        arguments = params.get('arguments', {})
+        studio = arguments.get('studio_id') if isinstance(arguments, dict) else None
         if not studio or readonly:
             with focus_for(workbench, studio, name, arguments, not args.no_focus):
                 return bridge.request('tools/call', params, client_id, read_only=readonly or name=='list_roblox_studios')
@@ -378,7 +392,8 @@ def main():
                 else:
                     transformed = build_call(name[6:], arguments)
                     if DESCRIPTIONS[name[6:]][1] or (name == 'extra_ribbon' and not arguments['payload'].get('tool')):
-                        result = bridge.request('tools/call', transformed, request_id, read_only=True)
+                        result = guard.call(lambda attempt: bridge.request('tools/call', attempt, request_id, read_only=True),
+                                            transformed, True)
                     else: result = native_call(transformed, request_id, operation_paths(name[6:],arguments['payload']))
             elif method == 'tools/call':
                 if params.get('name') == 'multi_edit':
@@ -428,8 +443,9 @@ def main():
                             except Exception as error:
                                 sys.stderr.write(f'Foundry stable channel: {error}\n')
                         threading.Thread(target=check_updates, name='foundry-update', daemon=True).start()
-            if monitor and method == 'tools/call' and params.get('name') == 'list_roblox_studios':
-                monitor.observe_places(result)
+            if method == 'tools/call' and params.get('name') == 'list_roblox_studios':
+                guard.observe(result)
+                if monitor: monitor.observe_places(result)
             return not result.get('isError',False)
         except RPCError as error:
             emit({'jsonrpc':'2.0','id':request_id,'error':error.error})
@@ -489,6 +505,8 @@ def main():
         try:
             start_runtime()
             success = params.get('success') is True
+            if tool == 'list_roblox_studios' and isinstance(params.get('places'), dict):
+                guard.observe(params['places'])
             if monitor:
                 if tool == 'list_roblox_studios' and isinstance(params.get('places'), dict):
                     monitor.observe_places(params['places'])
