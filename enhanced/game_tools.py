@@ -156,6 +156,25 @@ def snippet_lines(error, regions):
     return re.sub(r"[\w.]*FoundryGameLuau_[0-9a-f]+:(\d+)", replace, error)
 
 
+def snippet_payload(code, timeout):
+    """Arguments for game_luau.luau: the caller's code wrapped to encode results and capture prints."""
+    if not isinstance(code, str) or not code.strip() or len(code.encode("utf-8")) > 100_000:
+        raise ValueError("code must be 1 byte to 100 KB of Luau")
+    return {"token": uuid.uuid4().hex[:12], "timeout": timeout, "source": _HEADER + "\n" + code + _TRAILER}
+
+
+def read_snippet(text, code, regions=None):
+    """Parse game_luau.luau's reply, with error lines mapped back to the caller's code."""
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        raise ValueError("Unexpected reply: " + str(text)[:500])
+    if isinstance(value.get("error"), str):
+        value["error"] = snippet_lines(value["error"], regions or code.count("\n") + 1)
+    value["blocked"] = not value.get("ok")
+    return value
+
+
 def normalize(text):
     # Keeps letters of any script, so non-Latin names stay searchable.
     return re.sub(r"[\W_]+", "", text.casefold())
@@ -268,24 +287,13 @@ class GameTools:
         if model not in ("Server", "Client"):
             raise ValueError("datamodel_type must be Server or Client")
         code = args["code"]
-        if not isinstance(code, str) or not code.strip() or len(code.encode("utf-8")) > 100_000:
-            raise ValueError("code must be 1 byte to 100 KB of Luau")
         timeout = integer(args.get("timeout", 10), 1, 30, "timeout")
-        payload = {"token": uuid.uuid4().hex[:12], "timeout": timeout,
-                   "source": _HEADER + "\n" + code + _TRAILER}
+        payload = snippet_payload(code, timeout)
         self.wb.team.authorize_studio_action(studio)
 
         def run():
             text = self.execute(studio, model, payload, "game_luau.luau", timeout=timeout + 15)
-            try:
-                value = json.loads(text)
-            except ValueError:
-                raise ValueError("Unexpected Studio reply: " + text[:500])
-            value["datamodel_type"] = model
-            if isinstance(value.get("error"), str):
-                value["error"] = snippet_lines(value["error"], regions or code.count("\n") + 1)
-            value["blocked"] = not value.get("ok")
-            return value
+            return {**read_snippet(text, code, regions), "datamodel_type": model}
 
         if studio_locked:
             return run()

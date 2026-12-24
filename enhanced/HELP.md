@@ -40,6 +40,8 @@ Use `extra_publish_open_place` with `studio_id` and the expected `place_id` to r
 
 After initial project sync, use `extra_project_sync_watch` to start, inspect or stop automatic bidirectional sync on this MCP connection. A conflict pauses writes until it is resolved and the watch is restarted.
 
+Use `extra_test_server` to test server logic on a Team Test server in Roblox's cloud, without Studio's Play. `start` launches one from the last saved version of the place (or a `version`) in about 5 seconds; `run` executes Luau inside that game, with the same results, prints and error lines as `extra_game_luau`; `output` reads the server's own warnings and errors, including those from startup (`level: "all"` for everything); `stop` closes it. A place can have five at once, so agents can test in parallel. Limits: unsaved Studio edits are not in it, there are no players, client or viewport, results and prints together fit about 40 KB, and a server closes after 3 minutes without a run. It uses the experience's real DataStores. A session can only use servers it started. Requires the `universe.place.luau-execution-session` read and write permissions.
+
 Use `extra_multiplayer_test` for a server-side assertion with 2–8 simulated Studio clients. Use `extra_device_test` to list available devices or run a saved scenario across their presets. The two tools target the open Studio window explicitly.
 
 Use `extra_game_luau` during Play to run Luau inside the game itself. `execute_luau` runs in the plugin, so its `require` returns fresh copies of modules; `extra_game_luau` runs as a temporary Script (`datamodel_type: "Server"`) or LocalScript (`"Client"`), so `require` returns the same tables the game's own scripts use and you can call game systems directly. It works in any place with no game-side code. The reply has `results`, captured `print`/`warn` lines, `started_ms` (Unix ms when the snippet began) and errors with your snippet's own line numbers. After `timeout` seconds (1–30) the script is destroyed, which also stops any thread it left running. Modules required inside an Actor have their own cache and are not shared.
@@ -62,7 +64,7 @@ Use `extra_project_sync` with `action: "preview"` and a workspace-relative `dire
 
 Use `extra_mixed_changes` for staged scene and script changes. Create nested instances with `kind: "create"`, `path` and `class`. Include `source` to create a script. Reference a planned object from `ObjectValue.Value` with `{"type":"Instance","path":[...]}`. Use `kind: "relocate"` with `destination` to move or rename. Inspect the prepared plan before apply. Rollback uses the same plan ID.
 
-Cloud workflows include `extra_cloud_catalog`, `extra_cloud_luau`, `extra_asset_upload`, `extra_place_publish`, `extra_datastore` and `extra_roblox_lookup`. See [VERSAO-1.0.md](../VERSAO-1.0.md) for authorization and scope.
+Cloud workflows include `extra_cloud_catalog`, `extra_cloud_luau`, `extra_test_server`, `extra_asset_upload`, `extra_place_publish`, `extra_datastore` and `extra_roblox_lookup`. See [VERSAO-1.0.md](../VERSAO-1.0.md) for authorization and scope.
 
 ---
 
@@ -111,7 +113,7 @@ These tools use their own arguments directly, NOT a payload wrapper:
 - extra_code_format: {"source":"print( 1 )"}. Returns formatted source, never writes to Studio.
 - extra_playtest: {"studio_id":"ID","steps":[{"tool":"start_stop_play","arguments":{"is_start":true}},{"assert_code":"return workspace ~= nil","arguments":{"datamodel_type":"Server"}},{"tool":"get_console_output","arguments":{}}],"cleanup":true}. Native tool arguments remain native. Assertion code must return true. Screenshots remain MCP image content. The runner refuses to start over an already running play session and stops sessions it started, even after assertion failure. If a request times out, code may still run and its lease is retained until expiry.
 - extra_play_queue: {"studio_id":"ID","action":"join","note":"testing the burn skill","ttl":900}. Take turns on Play in a shared Studio window. The first entry holds Play; while anyone holds it, only the holder can start or stop Play through Foundry (start_stop_play, playtests and scenarios that start Play). Others get an error naming the holder and their note. Use "status" to see your position and "leave" when done; "leave" with "force":true also removes the holder, for a stuck session. Entries expire after ttl (60..3600 s) and when their session disconnects. An empty queue blocks nobody.
-- Focus: screen_capture, video_capture, user_mouse_input and user_keyboard_input (also inside playtests and contact sheets) bring the Studio window to the front first and give focus back afterwards, because Studio in the background renders dark captures and drops synthetic input. Pass --no-focus to the server to turn this off.
+- Windows: screen_capture, video_capture, user_mouse_input and user_keyboard_input (also inside playtests and contact sheets) work with Studio behind other windows and leave your focus alone. A minimized Studio is first restored underneath them. Needs a Studio from 2026-12-16 or later. Pass --no-focus to the server to never touch the window.
 
 ## Instance actions
 

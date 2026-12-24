@@ -31,6 +31,7 @@ from workflows import Workflows, schema as workflow_schema
 from game_tools import GameTools, schema as game_tools_schema
 from test_tools import TestTools, schema as test_tools_schema
 from play_queue import PlayQueue, SCHEMA as PLAY_QUEUE_SCHEMA, schema as play_queue_schema
+from test_server import TestServers, SCHEMA as TEST_SERVER_SCHEMA, schema as test_server_schema
 
 ROOT = Path(__file__).resolve().parent
 
@@ -257,7 +258,7 @@ def definitions():
                  'profile_seconds':{'type':'number','minimum':0.25,'maximum':10},
                  'remote_probe':{'type':'object'}},'additionalProperties':False}},
               'cleanup':{'type':'boolean','default':True}}, ('studio_id','steps')),
-    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool) + test_tools_schema(tool) + play_queue_schema(tool)
+    ] + team_schema(tool) + blender_bridge.schema(tool) + live_schema(tool) + web_schema(tool) + api_schema(tool) + advanced_schema(tool) + studio_plan_schema(tool) + workflow_schema(tool) + project_sync_schema(tool) + sync_watch_schema(tool) + studio_testing_schema(tool) + studio_publish_schema(tool) + game_tools_schema(tool) + test_tools_schema(tool) + play_queue_schema(tool) + test_server_schema(tool)
 
 class Workbench:
     def __init__(self, rpc, directory, workspace, label='MCP client'):
@@ -269,7 +270,7 @@ class Workbench:
         self.agents={self.connection_id:{'name':label,'active':True}}
         self.verified = {}
         self.store = Store(directory, schemas=(Team.SCHEMA, Observatory.SCHEMA, EventHub.SCHEMA,
-                                               Advanced.SCHEMA, Workflows.SCHEMA, PLAY_QUEUE_SCHEMA),
+                                               Advanced.SCHEMA, Workflows.SCHEMA, PLAY_QUEUE_SCHEMA, TEST_SERVER_SCHEMA),
                            session=(self.connection_id, label))
         self.team=Team(self)
         self.live=Observatory(self,self.team)
@@ -285,6 +286,7 @@ class Workbench:
         self.game = GameTools(self)
         self.test_tools = TestTools(self)
         self.play_queue = PlayQueue(self)
+        self.test_servers = TestServers(self)
         self.auto_bind_projects=False
 
     @property
@@ -613,6 +615,7 @@ class Workbench:
         if name in ('game_luau', 'capture_sheet', 'place_index'): return self.game.call(name, args)
         if name in ('game_trace', 'animation_read', 'pretest'): return self.test_tools.call(name, args)
         if name == 'play_queue': return self.play_queue.call(args)
+        if name == 'test_server': return self.test_servers.call(args)
         if name in ('scenario', 'analytics', 'game_pass', 'cloud_catalog', 'datastore',
                     'cloud_luau', 'place_publish', 'roblox_lookup', 'asset_upload'):
             return self.workflows.call(name, args)
