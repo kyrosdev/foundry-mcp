@@ -40,18 +40,19 @@ class GuardTests(unittest.TestCase):
             return reply
         return self.guard.call(send, params, read_only), sent
 
-    def test_edit_in_play_reruns_on_server(self):
-        params = {'name': 'execute_luau', 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit', 'code': 'return 1'}}
-        result, sent = self.call([text(native_guard.EDIT_IN_PLAY, True), text('1')], params)
+    def test_edit_in_play_read_reruns_on_server(self):
+        params = {'name': 'search_game_tree', 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit'}}
+        result, sent = self.call([text(native_guard.EDIT_IN_PLAY, True), text('1')], params, True)
         self.assertEqual([s['arguments']['datamodel_type'] for s in sent], ['Edit', 'Server'])
         self.assertIn('Server DataModel', result['content'][0]['text'])
         self.assertEqual(result['content'][1]['text'], '1')
 
-    def test_edit_in_play_not_rerouted_for_writes_other_than_luau(self):
-        params = {'name': 'multi_edit', 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit'}}
-        result, sent = self.call([text(native_guard.EDIT_IN_PLAY, True)], params)
-        self.assertEqual(len(sent), 1)
-        self.assertTrue(result['isError'])
+    def test_edit_in_play_never_moves_a_write(self):
+        for name in ('multi_edit', 'execute_luau'):
+            params = {'name': name, 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit'}}
+            result, sent = self.call([text(native_guard.EDIT_IN_PLAY, True)], params)
+            self.assertEqual(len(sent), 1)
+            self.assertTrue(result['isError'])
 
     def test_stale_studio_id_moves_to_reopened_place(self):
         self.guard.observe(listing({'id': 'old', 'name': 'Game', 'placeId': 7}, {'id': 'other', 'file': 'x.rbxl'}))
@@ -93,8 +94,8 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(result['isError'])
 
     def test_raised_errors_are_recovered_and_reraised(self):
-        params = {'name': 'execute_luau', 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit'}}
-        result, sent = self.call([ValueError(native_guard.EDIT_IN_PLAY), text('ok')], params)
+        params = {'name': 'inspect_instance', 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit'}}
+        result, sent = self.call([ValueError(native_guard.EDIT_IN_PLAY), text('ok')], params, True)
         self.assertEqual(sent[1]['arguments']['datamodel_type'], 'Server')
         with self.assertRaises(ValueError):
             self.call([ValueError('Resource locked: studio:a')], params)

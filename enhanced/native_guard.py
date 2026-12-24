@@ -1,6 +1,6 @@
 """Recover from avoidable native StudioMCP failures before they reach the agent.
 
-- execute_luau (or a read) aimed at Edit while Play runs: rerun on Server, with a note.
+- a read aimed at Edit by a tool that cannot use it while Play runs: rerun on Server, with a note.
 - studio_id gone because Studio reopened the same place: switch to the new id, with a note.
 - transient "Target is not reachable" on a read: retry after a short wait.
 - huge text results: keep the head, save the whole text to a file the agent can read.
@@ -130,13 +130,13 @@ class Guard:
             text = str(error) if error is not None else (result_text(result) if result.get("isError") else "")
             if not text:
                 break
-            if (not rerouted and EDIT_IN_PLAY in text and arguments.get("datamodel_type") == "Edit"
-                    and (name == "execute_luau" or read_only)):
+            # Reads only: Studio now runs execute_luau on Edit during Play, and moving a write would lose it.
+            if (not rerouted and read_only and EDIT_IN_PLAY in text
+                    and arguments.get("datamodel_type") == "Edit"):
                 rerouted = True
                 arguments = {**arguments, "datamodel_type": "Server"}
                 params = {**params, "arguments": arguments}
-                notes.append("Studio is in Play, so this ran on the Server DataModel instead of Edit. "
-                             "Changes made here vanish when Play stops; stop Play to edit the place.")
+                notes.append("This tool cannot read Edit during Play, so it read the Server DataModel instead.")
                 continue
             if not moved and NOT_CONNECTED in text and arguments.get("studio_id"):
                 moved = True
