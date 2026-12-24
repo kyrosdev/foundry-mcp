@@ -70,6 +70,14 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertTrue(result['isError'])
 
+    def test_write_is_not_repeated_in_a_twin_window_while_the_id_is_open(self):
+        self.guard.observe(listing({'id': 'a', 'placeId': 7}))
+        self.live = listing({'id': 'a', 'placeId': 7}, {'id': 'b', 'placeId': 7})
+        params = {'name': 'execute_luau', 'arguments': {'studio_id': 'a', 'datamodel_type': 'Edit'}}
+        result, sent = self.call([text('shop:12: client is not connected', True)], params)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(result['isError'])
+
     def test_ids_are_shared_through_the_data_dir(self):
         self.guard.observe(listing({'id': 'old', 'file': 'a.rbxl'}))
         other = Guard(self.dir.name, lambda: listing({'id': 'new', 'file': 'a.rbxl'}))

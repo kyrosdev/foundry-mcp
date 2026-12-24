@@ -91,8 +91,10 @@ class StudioIds:
             entry = self._load().get(stale)
         if not isinstance(entry, dict):
             return None
-        matches = [row["id"] for row in rows if isinstance(row, dict) and row.get("id") != stale
-                   and place_key(row) == entry.get("place")]
+        rows = [row for row in rows if isinstance(row, dict)]
+        if any(row.get("id") == stale for row in rows):
+            return None  # still open: the error came from somewhere else, and a write must not run twice
+        matches = [row["id"] for row in rows if place_key(row) == entry.get("place")]
         return matches[0] if len(matches) == 1 else None
 
 

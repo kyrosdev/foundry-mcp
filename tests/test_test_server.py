@@ -68,7 +68,10 @@ class TestServerTests(unittest.TestCase):
         method, endpoint, body, scopes = self.roblox.sent[0]
         self.assertEqual((method, endpoint), ("POST", f"{BASE}/game-servers/{JOB}/tasks"))
         self.assertEqual((body["timeoutSeconds"], scopes), (25, ["universe.place.luau-execution-session:write"]))
-        self.assertTrue(body["script"].isascii() or "ação" not in body["script"])
+        # The code travels as JSON inside a Luau string: decode both layers.
+        first = body["script"].split("\n", 1)[0]
+        payload = json.loads(json.loads(first[first.index("JSONDecode(") + 11:-1]))
+        self.assertIn('return 5 -- "ação"', payload["source"])
         failed = json.dumps({"ok": False, "stage": "runtime", "error": "ServerScriptService.FoundryGameLuau_ab12:3: boom"})
         result = self.call("run", *self.task(failed), code="local a = 1\nerror('boom')")
         self.assertEqual((result["error"], result["blocked"]), ("snippet:2: boom", True))
@@ -91,6 +94,24 @@ class TestServerTests(unittest.TestCase):
             self.call("run", (404, {}), code="return 1")
         with self.assertRaisesRegex(ValueError, "Use action start"):
             self.call("run", code="return 1")
+
+    def test_stopping_a_closed_server_succeeds(self):
+        self.start("old"), self.start()
+        self.assertTrue(self.call("stop", (404, {}))["stopped"])
+        self.assertEqual(self.call("stop", (200, {}))["server_id"], "old")
+
+    def test_server_id_finds_its_own_place(self):
+        path = f"universes/42/places/8/versions/3/game-servers/{JOB}"
+        self.call("start", (201, {"path": path, "status": "READY"}), place_id="8")
+        self.assertTrue(self.call("stop", (200, {}), server_id=JOB)["stopped"])
+        self.assertEqual(self.roblox.sent[0][1], f"/game-runtime/v1/universes/42/places/8/game-servers/{JOB}")
+
+    def test_polling_outlasts_a_busy_rate_limit(self):
+        self.start()
+        posted, *polled = self.task(json.dumps({"ok": True, "results": [1], "logs": []}))
+        self.assertTrue(self.call("run", posted, *[(429, {})] * 6, *polled, code="return 1")["ok"])
+        with self.assertRaisesRegex(ValueError, "429"):
+            self.call("run", *[(429, {})] * 4, code="return 1")
 
     def test_rate_limit_is_retried_and_script_errors_surface(self):
         self.start()
